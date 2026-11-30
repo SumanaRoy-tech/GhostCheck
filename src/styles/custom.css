@@ -1,0 +1,153 @@
+/* GhostCheck — Vibrant Modern Light SaaS Design System */
+
+:root {
+  color-scheme: light;
+  --bg-page: #f3f6fc;
+  --bg-surface: #ffffff;
+  --border-default: #dce3f0;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+
+  --brand-primary: #2563eb;
+  --brand-indigo: #4f46e5;
+  --brand-teal: #0d9488;
+
+  --status-safe: #059669;
+  --status-warn: #d97706;
+  --status-danger: #dc2626;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  background-color: var(--bg-page);
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--bg-page);
+  background-image:
+    radial-gradient(ellipse 75% 40% at 15% 0%, rgba(37, 99, 235, 0.08), transparent 65%),
+    radial-gradient(ellipse 65% 35% at 88% 0%, rgba(13, 148, 136, 0.08), transparent 60%);
+  color: var(--text-primary);
+  min-height: 100vh;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-tech {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Crisp elevated white cards that pop cleanly off the cool canvas */
+.ui-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow:
+    0 6px 20px -8px rgba(15, 23, 42, 0.08),
+    0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #edf2fa;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Smooth bar animation */
+.bar-fill {
+  transition: width 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes fadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-slide {
+  animation: fadeSlide 0.25s ease-out forwards;
+}
+
+/* Vivid, legible inline highlight marks inside annotated text */
+.flag-mark-critical {
+  background-color: #fee2e2;
+  border-bottom: 2px solid #dc2626;
+  color: #991b1b;
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.flag-mark-critical:hover,
+.flag-mark-critical.active {
+  background-color: #fecaca;
+  color: #7f1d1d;
+  box-shadow: 0 0 0 2px rgba(220, 38, 38, 0.22);
+}
+
+.flag-mark-warning {
+  background-color: #fef3c7;
+  border-bottom: 2px solid #d97706;
+  color: #92400e;
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.flag-mark-warning:hover,
+.flag-mark-warning.active {
+  background-color: #fde68a;
+  color: #78350f;
+  box-shadow: 0 0 0 2px rgba(217, 119, 6, 0.22);
+}
+
+.flag-mark-positive {
+  background-color: #d1fae5;
+  border-bottom: 2px solid #059669;
+  color: #065f46;
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.flag-mark-positive:hover,
+.flag-mark-positive.active {
+  background-color: #a7f3d0;
+  box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.22);
+}

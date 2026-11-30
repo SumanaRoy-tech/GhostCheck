@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>GhostCheck — Job Posting &amp; Recruiter Legitimacy Audit</title>
+    <meta
+      name="description"
+      content="Verify job descriptions, internship offers, and recruiter messages for advance-fee scams and ghost-job signals in seconds."
+    />
+
+    <!-- Typography: Inter + JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Tailwind CSS Play CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
+              mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace']
+            }
+          }
+        }
+      };
+    </script>
+
+    <!-- Custom GhostCheck Styles -->
+    <link rel="stylesheet" href="./src/styles/custom.css" />
+
+    <!-- React 18 + Babel Standalone (Zero-build execution on file:// and http://) -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- GhostCheck Core Modules -->
+    <script src="./src/data/presets.js"></script>
+    <script src="./src/engine/analyzer.js"></script>
+    <script src="./src/engine/gemini.js"></script>
+  </head>
+  <body class="text-slate-900 selection:bg-blue-600 selection:text-white">
+    <div id="root">
+      <div class="min-h-screen flex items-center justify-center text-slate-600 text-sm">
+        Loading GhostCheck…
+      </div>
+    </div>
+
+    <script type="text/babel">
+      const { useState, useEffect, useMemo, useRef } = React;
+
+      /* ==========================================================
+         Helpers: Status Color Palette & Rule Tags
+         ========================================================== */
+      function formatRuleTag(ruleId) {
+        return String(ruleId || 'FLAG')
+          .replace(/[^a-z0-9]+/gi, '_')
+          .toUpperCase();
+      }
+
+      function getStatusTokens(toneOrScore) {
+        let tone = toneOrScore;
+        if (typeof toneOrScore === 'number') {
+          tone = toneOrScore >= 80 ? 'emerald' : toneOrScore >= 45 ? 'amber' : 'crimson';
+        }
+        if (tone === 'emerald') {
+          return {
+            text: 'text-emerald-700',
+            barBg: 'bg-emerald-500',
+            borderLeft: 'border-l-emerald-600',
+            solidBadge: 'bg-emerald-600 text-white',
+            softBadge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+            bannerBg: 'bg-emerald-50/75 border-emerald-200',
+            panelBg: 'bg-emerald-50/80 border-emerald-200'
+          };
+        }
+        if (tone === 'amber') {
+          return {
+            text: 'text-amber-700',
+            barBg: 'bg-amber-500',
+            borderLeft: 'border-l-amber-500',
+            solidBadge: 'bg-amber-500 text-white',
+            softBadge: 'bg-amber-50 text-amber-800 border-amber-200',
+            bannerBg: 'bg-amber-50/80 border-amber-200',
+            panelBg: 'bg-amber-50/85 border-amber-200'
+          };
+        }
+        return {
+          text: 'text-rose-700',
+          barBg: 'bg-rose-600',
+          borderLeft: 'border-l-rose-600',
+          solidBadge: 'bg-rose-600 text-white',
+          softBadge: 'bg-rose-50 text-rose-700 border-rose-200',
+          bannerBg: 'bg-rose-50/80 border-rose-200',
+          panelBg: 'bg-rose-50/85 border-rose-200'
+        };
+      }
+
+      /* ==========================================================
+         Interactive Annotated Posting Text (Hover + Click)
+         ========================================================== */
+      function AnnotatedPostingText({ rawText, spans, activeSpanKey, onHoverSpan, onPinSpan }) {
+        const segments = useMemo(() => {
+          if (!rawText) return [];
+          if (!spans || spans.length === 0) return [{ type: 'text', content: rawText, key: 't-all' }];
+
+          const out = [];
+          let cursor = 0;
+          spans.forEach((span, i) => {
+            if (span.start > cursor) {
+              out.push({ type: 'text', content: rawText.slice(cursor, span.start), key: `t-${i}` });
+            }
+            const slice = rawText.slice(span.start, span.end);
+            const spanKey = `${span.ruleId || span.id}::${(span.phrase || slice).toLowerCase()}`;
+            out.push({
+              type: 'span',
+              content: slice,
+              span,
+              spanKey,
+              key: `s-${i}`
+            });
+            cursor = span.end;
+          });
+          if (cursor < rawText.length) {
+            out.push({ type: 'text', content: rawText.slice(cursor), key: 't-end' });
+          }
+          return out;
+        }, [rawText, spans]);
+
+        return (
+          <div className="text-[13.5px] leading-[1.85] text-slate-800 whitespace-pre-wrap break-words">
+            {segments.map((seg) => {
+              if (seg.type === 'text') {
+                return <React.Fragment key={seg.key}>{seg.content}</React.Fragment>;
+              }
+              const { span, spanKey } = seg;
+              const isActive = activeSpanKey === spanKey;
+              const markClass =
+                span.severity === 'critical'
+                  ? 'flag-mark-critical'
+                  : span.severity === 'warning'
+                  ? 'flag-mark-warning'
+                  : 'flag-mark-positive';
+
+              return (
+                <button
+                  key={seg.key}
+                  type="button"
+                  onMouseEnter={() => onHoverSpan(span, spanKey)}
+                  onMouseLeave={() => onHoverSpan(null, null)}
+                  onFocus={() => onHoverSpan(span, spanKey)}
+                  onClick={() => onPinSpan(span, spanKey)}
+                  className={`inline text-left font-medium ${markClass} ${isActive ? 'active' : ''}`}
+                >
+                  {seg.content}
+                </button>
+              );
+            })}
+          </div>
+        );
+      }
+
+      /* ==========================================================
+         Colorful Structured Empty-State Guide (Right Column)
+         ========================================================== */
+      function EmptyStateGuide() {
+        const pillars = [
+          {
+            weight: '40% + HARD CAP',
+            title: 'Financial & Fee Safety',
+            border: 'border-l-rose-500',
+            bg: 'bg-rose-50/45',
+            weightCls: 'bg-rose-100 text-rose-700',
+            tagCls: 'bg-white border-rose-200 text-rose-700',
+            desc: 'Catches upfront registration fees, laptop/equipment deposits, UPI or crypto payment asks, premature KYC demands, and unrealistic stipend bait.',
+            tags: ['UPFRONT_FEE', 'INFORMAL_PAYMENT_RAILS', 'SENSITIVE_PII_REQUEST']
+          },
+          {
+            weight: '30% WEIGHT',
+            title: 'Role & Requirement Realism',
+            border: 'border-l-amber-500',
+            bg: 'bg-amber-50/45',
+            weightCls: 'bg-amber-100 text-amber-800',
+            tagCls: 'bg-white border-amber-200 text-amber-800',
+            desc: 'Spots entry-level or intern roles demanding 5+ years of production experience, evergreen reposted pipelines, vague duties, and hidden compensation.',
+            tags: ['EXPERIENCE_CONTRADICTION', 'EVERGREEN_REPOSTED', 'OPAQUE_COMPENSATION']
+          },
+          {
+            weight: '30% WEIGHT',
+            title: 'Recruiter & Domain Authenticity',
+            border: 'border-l-indigo-500',
+            bg: 'bg-indigo-50/45',
+            weightCls: 'bg-indigo-100 text-indigo-700',
+            tagCls: 'bg-white border-indigo-200 text-indigo-700',
+            desc: 'Verifies corporate email domains versus free consumer webmail, off-platform Telegram or WhatsApp recruiting, shortened URLs, and countdown urgency.',
+            tags: ['FREE_WEBMAIL_DOMAIN', 'OFF_PLATFORM_MESSAGING', 'HIGH_PRESSURE_URGENCY']
+          }
+        ];
+
+        return (
+          <div className="ui-card rounded-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200/80 bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-teal-50/70 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Audit Report Workspace</h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Paste a posting on the left or click one of the 3 sample links to run an instant audit.
+                </p>
+              </div>
+              <span className="font-mono-tech text-[11px] font-semibold px-2.5 py-1 rounded-full bg-blue-600 text-white shrink-0">
+                READY
+              </span>
+            </div>
+
+            <div className="p-5 space-y-5">
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-3">
+                  What GhostCheck Inspects
+                </div>
+                <div className="space-y-3">
+                  {pillars.map((p) => (
+                    <div
+                      key={p.title}
+                      className={`p-4 rounded-lg border border-slate-200/80 border-l-4 ${p.border} ${p.bg} space-y-2`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-900">{p.title}</span>
+                        <span className={`font-mono-tech text-[10.5px] font-semibold px-2 py-0.5 rounded-full ${p.weightCls}`}>
+                          {p.weight}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">{p.desc}</p>
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {p.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className={`font-mono-tech text-[10.5px] font-medium px-2 py-0.5 rounded border ${p.tagCls}`}
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2.5">
+                  Verdict Score Bands
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="rounded-lg p-3 bg-emerald-50 border border-emerald-200">
+                    <div className="font-mono-tech text-xs font-bold text-emerald-700">80–100</div>
+                    <div className="text-xs font-semibold text-emerald-950 mt-0.5">Likely Legitimate</div>
+                  </div>
+                  <div className="rounded-lg p-3 bg-amber-50 border border-amber-200">
+                    <div className="font-mono-tech text-xs font-bold text-amber-700">45–79</div>
+                    <div className="text-xs font-semibold text-amber-950 mt-0.5">Suspected Ghost Job</div>
+                  </div>
+                  <div className="rounded-lg p-3 bg-rose-50 border border-rose-200">
+                    <div className="font-mono-tech text-xs font-bold text-rose-700">0–44</div>
+                    <div className="text-xs font-semibold text-rose-950 mt-0.5">High Scam Risk</div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-700 bg-blue-50/70 border border-blue-200/80 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <span>Runs 100% locally in your browser — zero server calls, instant results.</span>
+                <span className="font-mono-tech text-[11px] font-semibold text-blue-700 shrink-0">
+                  ZERO_SETUP
+                </span>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      /* ==========================================================
+         How It Works Modal
+         ========================================================== */
+      function HowItWorksModal({ open, onClose }) {
+        if (!open) return null;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px]"
+            onClick={onClose}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-blue-50 to-indigo-50 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">How GhostCheck Works</h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Three-factor deterministic risk audit + optional Gemini AI review
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="font-mono-tech text-xs px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 border border-slate-200 bg-white"
+                >
+                  Close
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 overflow-y-auto text-xs text-slate-700 leading-relaxed">
+                <div className="p-3.5 rounded-lg border border-rose-200 bg-rose-50/60">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-slate-900">1. Financial &amp; Fee Safety</span>
+                    <span className="font-mono-tech font-semibold text-rose-700">40% + HARD CAP</span>
+                  </div>
+                  <p className="text-slate-600">
+                    Detects registration fees, laptop or security deposits, UPI/crypto/gift-card demands, and early KYC
+                    requests. Confirmed upfront fee asks automatically cap the score at or below 44/100.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-lg border border-amber-200 bg-amber-50/60">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-slate-900">2. Role &amp; Requirement Realism</span>
+                    <span className="font-mono-tech font-semibold text-amber-700">30% WEIGHT</span>
+                  </div>
+                  <p className="text-slate-600">
+                    Identifies intern or entry-level titles requiring 3–5+ years production experience, evergreen
+                    reposted requisitions, vague boilerplate duties, and hidden salary bands.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-lg border border-indigo-200 bg-indigo-50/60">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="font-bold text-slate-900">3. Recruiter &amp; Domain Authenticity</span>
+                    <span className="font-mono-tech font-semibold text-indigo-700">30% WEIGHT</span>
+                  </div>
+                  <p className="text-slate-600">
+                    Audits recruiter email domains (<span className="font-mono-tech">@gmail.com</span> vs. verified
+                    corporate domains), Telegram/WhatsApp off-platform redirection, shortened links, and urgency traps.
+                  </p>
+                </div>
+
+                <p className="text-slate-600 border-t border-slate-200 pt-3">
+                  <strong className="text-slate-900">Privacy-First:</strong> All heuristic inspection runs locally in
+                  your browser. Text is only sent to Google Gemini if you explicitly configure an API key in{' '}
+                  <em>AI Settings</em>.
+                </p>
+              </div>
+
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition"
+                >
+                  Got It
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      /* ==========================================================
+         Optional Gemini API Settings Modal
+         ========================================================== */
+      function SettingsModal({ open, onClose, settings, onSave }) {
+        const [apiKey, setApiKey] = useState(settings.apiKey || '');
+        const [model, setModel] = useState(settings.model || 'gemini-2.5-flash');
+
+        useEffect(() => {
+          if (open) {
+            setApiKey(settings.apiKey || '');
+            setModel(settings.model || 'gemini-2.5-flash');
+          }
+        }, [open, settings]);
+
+        if (!open) return null;
+
+        const handleSave = (e) => {
+          e.preventDefault();
+          onSave({ apiKey: apiKey.trim(), model });
+          onClose();
+        };
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/45 backdrop-blur-[2px]"
+            onClick={onClose}
+          >
+            <div
+              className="bg-white border border-slate-200 rounded-xl shadow-2xl max-w-md w-full overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-indigo-50 to-blue-50 flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-slate-900">AI Settings (Optional)</h2>
+                  <p className="text-xs text-slate-600 mt-0.5">Optional Gemini API second-opinion layer</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="font-mono-tech text-xs px-2.5 py-1 rounded-md text-slate-600 hover:text-slate-900 border border-slate-200 bg-white"
+                >
+                  Close
+                </button>
+              </div>
+
+              <form onSubmit={handleSave} className="p-5 space-y-4">
+                <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 leading-relaxed">
+                  <strong>Works with zero setup:</strong> The local deterministic engine requires no API key. Add a
+                  Gemini key only if you want an extra LLM summary alongside the heuristic audit.
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                    Gemini API Key <span className="text-slate-500 font-normal">(stored only in browser)</span>
+                  </label>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="AIzaSy..."
+                    className="w-full font-mono-tech text-xs rounded-lg bg-white border border-slate-300 px-3 py-2 text-slate-900 placeholder-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-800 mb-1.5">Model</label>
+                  <select
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="w-full font-mono-tech text-xs rounded-lg bg-white border border-slate-300 px-3 py-2 text-slate-900 focus:outline-none focus:border-blue-600"
+                  >
+                    <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                    <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setApiKey('');
+                      onSave({ apiKey: '', model });
+                      onClose();
+                    }}
+                    className="text-xs font-semibold text-rose-600 hover:underline"
+                  >
+                    Remove Key
+                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={onClose}
+                      className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-600 border border-slate-200 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 transition"
+                    >
+                      Save Settings
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      }
+
+      /* ==========================================================
+         Main GhostCheck Application
+         ========================================================== */
+      function App() {
+        const presets = window.GhostCheckPresets || [];
+        const engine = window.GhostCheckEngine;
+        const geminiClient = window.GhostCheckGemini;
+
+        const [jobText, setJobText] = useState('');
+        const [companyName, setCompanyName] = useState('');
+        const [recruiterEmail, setRecruiterEmail] = useState('');
+        const [activePresetId, setActivePresetId] = useState(null);
+
+        const [isScanning, setIsScanning] = useState(false);
+        const [scanProgress, setScanProgress] = useState(0);
+        const [scanStepText, setScanStepText] = useState('');
+
+        const [result, setResult] = useState(null);
+        const [hoveredPhrase, setHoveredPhrase] = useState(null);
+        const [pinnedPhrase, setPinnedPhrase] = useState(null);
+        const [flagFilter, setFlagFilter] = useState('all');
+        const [checkedItems, setCheckedItems] = useState({});
+        const [copied, setCopied] = useState(false);
+
+        const [showHowItWorks, setShowHowItWorks] = useState(false);
+        const [showSettings, setShowSettings] = useState(false);
+        const [geminiSettings, setGeminiSettings] = useState(() => geminiClient.getSettings());
+        const [geminiStatus, setGeminiStatus] = useState('idle');
+        const [geminiError, setGeminiError] = useState('');
+
+        const resultsColRef = useRef(null);
+
+        const domainHint = useMemo(() => engine.classifyQuickDomain(recruiterEmail), [recruiterEmail]);
+
+        const charCount = jobText.length;
+
+        useEffect(() => {
+          const onKey = (e) => {
+            if (e.key === 'Escape') {
+              setShowHowItWorks(false);
+              setShowSettings(false);
+            }
+          };
+          window.addEventListener('keydown', onKey);
+          return () => window.removeEventListener('keydown', onKey);
+        }, []);
+
+        const loadPreset = (preset) => {
+          setJobText(preset.text);
+          setCompanyName(preset.companyName);
+          setRecruiterEmail(preset.recruiterEmail);
+          setActivePresetId(preset.id);
+          setCopied(false);
+        };
+
+        const clearAll = () => {
+          setJobText('');
+          setCompanyName('');
+          setRecruiterEmail('');
+          setActivePresetId(null);
+          setResult(null);
+          setHoveredPhrase(null);
+          setPinnedPhrase(null);
+          setCheckedItems({});
+          setCopied(false);
+          setGeminiStatus('idle');
+          setGeminiError('');
+        };
+
+        const clearTextOnly = () => {
+          setJobText('');
+          setActivePresetId(null);
+        };
+
+        const handleAnalyze = () => {
+          if (!jobText.trim() || isScanning) return;
+
+          setIsScanning(true);
+          setScanProgress(22);
+          setScanStepText('Inspecting fee asks, payment channels, and KYC triggers…');
+          setHoveredPhrase(null);
+          setPinnedPhrase(null);
+          setFlagFilter('all');
+          setCheckedItems({});
+          setCopied(false);
+          setGeminiStatus('idle');
+          setGeminiError('');
+
+          setTimeout(() => {
+            setScanProgress(60);
+            setScanStepText('Checking seniority alignment, repost markers, and email domains…');
+          }, 260);
+
+          setTimeout(() => {
+            setScanProgress(90);
+            setScanStepText('Computing legitimacy score and verification steps…');
+          }, 540);
+
+          setTimeout(() => {
+            const audit = engine.analyzeJobPosting({
+              text: jobText,
+              companyName,
+              recruiterEmail
+            });
+            setScanProgress(100);
+            setResult(audit);
+            setIsScanning(false);
+
+            if (audit && audit.inlineFlagSpans && audit.inlineFlagSpans.length > 0) {
+              const first = audit.inlineFlagSpans[0];
+              const key = `${first.ruleId || first.id}::${(first.phrase || '').toLowerCase()}`;
+              setPinnedPhrase({ span: first, key });
+            }
+
+            if (window.innerWidth < 1024 && resultsColRef.current) {
+              setTimeout(() => {
+                resultsColRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }, 60);
+            }
+
+            if (geminiSettings.apiKey && audit) {
+              setGeminiStatus('loading');
+              geminiClient
+                .enrichWithGemini({
+                  text: jobText,
+                  companyName,
+                  recruiterEmail,
+                  baseResult: audit
+                })
+                .then((aiInsight) => {
+                  if (aiInsight) {
+                    setResult((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            engineMode: `Local Ruleset + Gemini (${aiInsight.model})`,
+                            aiInsight
+                          }
+                        : prev
+                    );
+                    setGeminiStatus('ready');
+                  } else {
+                    setGeminiStatus('idle');
+                  }
+                })
+                .catch((err) => {
+                  setGeminiStatus('error');
+                  setGeminiError(err?.message || 'Unable to reach Gemini API.');
+                });
+            }
+          }, 800);
+        };
+
+        const handleKeyDown = (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && jobText.trim()) {
+            e.preventDefault();
+            handleAnalyze();
+          }
+        };
+
+        const handleCopyReport = async () => {
+          if (!result) return;
+          const reportText = engine.formatSafetyReport(result);
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              await navigator.clipboard.writeText(reportText);
+            } else {
+              const ta = document.createElement('textarea');
+              ta.value = reportText;
+              ta.style.position = 'fixed';
+              ta.style.opacity = '0';
+              document.body.appendChild(ta);
+              ta.select();
+              document.execCommand('copy');
+              document.body.removeChild(ta);
+            }
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+          } catch {
+            setCopied(false);
+          }
+        };
+
+        const handleSaveGeminiSettings = (newSettings) => {
+          geminiClient.saveSettings(newSettings);
+          setGeminiSettings(newSettings);
+        };
+
+        const toggleCheckItem = (id) => {
+          setCheckedItems((prev) => ({ ...prev, [id]: !prev[id] }));
+        };
+
+        const inspectedPhrase = hoveredPhrase || pinnedPhrase;
+        const activeSpanKey = inspectedPhrase ? inspectedPhrase.key : null;
+
+        const activeInlineSpans = useMemo(() => {
+          if (!result) return [];
+          return result.flags.length > 0 ? result.inlineFlagSpans : result.inlinePositiveSpans;
+        }, [result]);
+
+        const visibleFlags = useMemo(() => {
+          if (!result) return [];
+          if (flagFilter === 'critical') return result.flags.filter((f) => f.severity === 'critical');
+          if (flagFilter === 'warning') return result.flags.filter((f) => f.severity === 'warning');
+          return result.flags;
+        }, [result, flagFilter]);
+
+        const completedChecklistCount = result
+          ? result.checklist.filter((item) => checkedItems[item.id]).length
+          : 0;
+
+        const verdictTokens = result ? getStatusTokens(result.verdict.tone) : null;
+
+        const primaryDomain = useMemo(() => {
+          if (!result || !result.detectedDomains || result.detectedDomains.length === 0) return '';
+          return result.detectedDomains[0].domain;
+        }, [result]);
+
+        return (
+          <div className="min-h-screen flex flex-col">
+            {/* Vibrant Top Brand Accent Line */}
+            <div className="h-1 w-full bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-500" />
+
+            {/* Crisp Colorful SaaS Header */}
+            <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-200/90">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 text-white font-mono-tech font-bold text-xs flex items-center justify-center shrink-0">
+                    GC
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[17px] font-extrabold tracking-tight text-slate-900">
+                        Ghost<span className="text-blue-600">Check</span>
+                      </span>
+                      <span className="hidden sm:inline-block font-mono-tech text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                        Scam &amp; Ghost Audit
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 truncate">
+                      Expose Fake Internships, Recruiter Scams &amp; Ghost Jobs in Seconds
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowHowItWorks(true)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:text-blue-700 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 transition"
+                  >
+                    How It Works
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSettings(true)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 hover:text-indigo-700 bg-slate-50 hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 transition flex items-center gap-1.5"
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        geminiSettings.apiKey ? 'bg-emerald-500' : 'bg-blue-500'
+                      }`}
+                    />
+                    <span>AI Settings</span>
+                    <span className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600 hidden sm:inline">
+                      {geminiSettings.apiKey ? 'GEMINI' : 'LOCAL'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </header>
+
+            {/* Two-Column Split Workspace */}
+            <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                {/* LEFT COLUMN: Input Form */}
+                <section className="lg:col-span-5 lg:sticky lg:top-[84px]">
+                  <div className="ui-card rounded-xl overflow-hidden">
+                    {/* Input Card Header + 3 Color-Coded Sample Pills */}
+                    <div className="px-5 py-4 border-b border-slate-200/80 bg-gradient-to-r from-slate-50 via-blue-50/40 to-indigo-50/40 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h1 className="text-sm font-bold text-slate-900">Job Posting Input</h1>
+                        {(jobText || companyName || recruiterEmail || result) && (
+                          <button
+                            type="button"
+                            onClick={clearAll}
+                            className="text-xs font-semibold text-slate-500 hover:text-rose-600 transition"
+                          >
+                            Reset All
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {presets.map((preset) => {
+                          const isSelected = activePresetId === preset.id;
+                          const pillStyles =
+                            preset.tone === 'crimson'
+                              ? isSelected
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                              : preset.tone === 'amber'
+                              ? isSelected
+                                ? 'bg-amber-500 text-white border-amber-500'
+                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                              : isSelected
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100';
+
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => loadPreset(preset)}
+                              className={`text-xs font-semibold px-2.5 py-1 rounded-full border transition ${pillStyles}`}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="p-5 space-y-4">
+                      {/* Optional Metadata Fields */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="company-input"
+                            className="block text-xs font-semibold text-slate-700 mb-1"
+                          >
+                            Company Name <span className="text-slate-400 font-normal">(optional)</span>
+                          </label>
+                          <input
+                            id="company-input"
+                            type="text"
+                            value={companyName}
+                            onChange={(e) => {
+                              setCompanyName(e.target.value);
+                              setActivePresetId(null);
+                            }}
+                            placeholder="e.g., FinStack Labs"
+                            className="w-full rounded-lg bg-white border border-slate-300 hover:border-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none transition"
+                          />
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="recruiter-email-input"
+                            className="block text-xs font-semibold text-slate-700 mb-1"
+                          >
+                            Recruiter Email / Domain <span className="text-slate-400 font-normal">(optional)</span>
+                          </label>
+                          <input
+                            id="recruiter-email-input"
+                            type="text"
+                            value={recruiterEmail}
+                            onChange={(e) => {
+                              setRecruiterEmail(e.target.value);
+                              setActivePresetId(null);
+                            }}
+                            placeholder="hr@gmail.com or careers@co.io"
+                            className="w-full font-mono-tech rounded-lg bg-white border border-slate-300 hover:border-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 px-3 py-2 text-xs text-slate-900 placeholder-slate-400 outline-none transition"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Colorful Live Domain Check Strip */}
+                      {domainHint && (
+                        <div
+                          className={`flex items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs ${
+                            domainHint.tone === 'crimson'
+                              ? 'bg-rose-50 border-rose-200 text-rose-700'
+                              : domainHint.tone === 'amber'
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                          }`}
+                        >
+                          <span className="text-[11px] font-semibold">Domain Check</span>
+                          <span className="font-mono-tech text-[11px] font-bold truncate">
+                            {domainHint.label}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Job Description Box with Corner Character Count & Clear Action */}
+                      <div>
+                        <label
+                          htmlFor="job-posting-input"
+                          className="block text-xs font-semibold text-slate-700 mb-1.5"
+                        >
+                          Job Description or Recruiter Message
+                        </label>
+
+                        <div className="rounded-lg overflow-hidden border border-slate-300 focus-within:border-blue-600 focus-within:ring-2 focus-within:ring-blue-100 bg-slate-50/50 focus-within:bg-white transition">
+                          <textarea
+                            id="job-posting-input"
+                            rows={11}
+                            value={jobText}
+                            onChange={(e) => {
+                              setJobText(e.target.value);
+                              setActivePresetId(null);
+                            }}
+                            onKeyDown={handleKeyDown}
+                            placeholder="Paste a LinkedIn listing, internship offer email, or recruiter WhatsApp/Telegram message…"
+                            className="w-full bg-transparent p-3.5 text-[13px] leading-relaxed text-slate-900 placeholder-slate-400 outline-none resize-y block"
+                          />
+                          <div className="px-3 py-1.5 border-t border-slate-200/80 bg-slate-50 flex items-center justify-end gap-3">
+                            <span className="font-mono-tech text-[11px] text-slate-500">
+                              {charCount.toLocaleString()} chars
+                            </span>
+                            <span className="text-slate-300" aria-hidden="true">|</span>
+                            <button
+                              type="button"
+                              onClick={clearTextOnly}
+                              disabled={!jobText}
+                              className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 disabled:opacity-35 disabled:cursor-not-allowed transition"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Vibrant Primary CTA */}
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <span className="font-mono-tech text-[11px] text-slate-500 hidden sm:inline">
+                          Ctrl+Enter
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!jobText.trim() || isScanning}
+                          onClick={handleAnalyze}
+                          className="w-full sm:w-auto px-6 py-2.5 rounded-lg text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 disabled:opacity-45 disabled:cursor-not-allowed shadow-sm transition"
+                        >
+                          {isScanning ? 'Auditing Posting…' : 'Analyze Job Posting'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                {/* RIGHT COLUMN: Audit Report */}
+                <section ref={resultsColRef} className="lg:col-span-7 space-y-5 scroll-mt-20">
+                  {/* Empty State */}
+                  {!isScanning && !result && <EmptyStateGuide />}
+
+                  {/* 0.8s Scanning State */}
+                  {isScanning && (
+                    <div className="ui-card rounded-xl p-8 animate-fade-slide">
+                      <div className="max-w-md mx-auto space-y-3.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-bold text-slate-900">Running Multi-Factor Risk Audit</span>
+                          <span className="font-mono-tech font-bold text-blue-600">
+                            {scanProgress}%
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-blue-600 via-indigo-600 to-teal-500 transition-all duration-200"
+                            style={{ width: `${scanProgress}%` }}
+                          />
+                        </div>
+                        <p className="text-xs text-slate-600">{scanStepText}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Audit Results */}
+                  {!isScanning && result && (
+                    <div className="space-y-5 animate-fade-slide">
+                      {/* 1. Colorful Rectangular Verdict Header */}
+                      <div
+                        className={`ui-card rounded-xl border border-l-[5px] ${verdictTokens.borderLeft} ${verdictTokens.bannerBg} overflow-hidden`}
+                      >
+                        <div className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`font-mono-tech text-xs font-bold uppercase tracking-wide px-2.5 py-1 rounded-md ${verdictTokens.solidBadge}`}
+                              >
+                                {result.verdict.label}
+                              </span>
+                              {result.companyName && (
+                                <span className="text-xs font-semibold text-slate-700 bg-white/80 px-2.5 py-1 rounded-md border border-slate-200/80 truncate">
+                                  {result.companyName}
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="text-sm text-slate-900 font-semibold leading-snug">
+                              {result.verdict.summary}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5 font-mono-tech text-[11px]">
+                              <span className="px-2 py-0.5 rounded bg-white border border-rose-200 text-rose-700 font-semibold">
+                                {result.stats.criticalCount} critical
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-white border border-amber-200 text-amber-800 font-semibold">
+                                {result.stats.warningCount} warnings
+                              </span>
+                              <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 font-semibold">
+                                {result.stats.positiveCount} trust
+                              </span>
+                              {primaryDomain && (
+                                <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-700 font-semibold">
+                                  @{primaryDomain}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="sm:pl-5 sm:border-l border-slate-300/60 flex sm:flex-col items-baseline sm:items-end justify-between sm:justify-center shrink-0">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                              Score
+                            </span>
+                            <div className={`font-mono-tech text-3xl sm:text-4xl font-extrabold tracking-tight ${verdictTokens.text}`}>
+                              {result.overallScore}
+                              <span className="text-base font-semibold text-slate-500">/100</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Optional Gemini Second Opinion */}
+                      {(geminiStatus === 'loading' || geminiStatus === 'ready' || geminiStatus === 'error') && (
+                        <div className="ui-card rounded-xl border-l-4 border-l-indigo-600 bg-indigo-50/40 p-4">
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span className="text-xs font-bold uppercase tracking-wider text-indigo-800">
+                              Gemini AI Second Opinion
+                            </span>
+                            <span className="font-mono-tech text-[11px] text-indigo-600">
+                              {geminiSettings.model}
+                            </span>
+                          </div>
+                          {geminiStatus === 'loading' && (
+                            <p className="text-xs text-slate-600">Running secondary Gemini review…</p>
+                          )}
+                          {geminiStatus === 'error' && (
+                            <p className="text-xs text-amber-700">
+                              {geminiError} Local deterministic audit remains complete.
+                            </p>
+                          )}
+                          {geminiStatus === 'ready' && result.aiInsight && (
+                            <div className="space-y-1">
+                              <p className="text-xs text-slate-800 leading-relaxed">{result.aiInsight.summary}</p>
+                              {result.aiInsight.confidenceNote && (
+                                <p className="text-xs text-indigo-700">{result.aiInsight.confidenceNote}</p>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* 2. Sub-Score Breakdown Bars */}
+                      <div className="ui-card rounded-xl overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-200/80 bg-slate-50/80 flex items-center justify-between">
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                            Sub-Score Breakdown
+                          </h2>
+                          <span className="font-mono-tech text-[11px] text-slate-500">
+                            40% / 30% / 30%
+                          </span>
+                        </div>
+
+                        <div className="divide-y divide-slate-100">
+                          {result.subScores.map((sub) => {
+                            const tokens = getStatusTokens(sub.score);
+                            return (
+                              <div key={sub.id} className="px-5 py-4 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className="text-sm font-bold text-slate-900 truncate">
+                                      {sub.label}
+                                    </span>
+                                    <span className="font-mono-tech text-[11px] text-slate-400">
+                                      {sub.weight}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    <span
+                                      className={`font-mono-tech text-[10.5px] font-semibold px-2 py-0.5 rounded-full border ${tokens.softBadge}`}
+                                    >
+                                      {sub.status}
+                                    </span>
+                                    <span className={`font-mono-tech text-sm font-extrabold ${tokens.text} w-14 text-right`}>
+                                      {sub.score}
+                                      <span className="text-slate-400 font-normal">/100</span>
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full bar-fill ${tokens.barBg}`}
+                                    style={{ width: `${sub.score}%` }}
+                                  />
+                                </div>
+
+                                <p className="text-xs text-slate-600">{sub.description}</p>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* 3. Annotated Posting Text + Explanation Card Right Below */}
+                      <div className="ui-card rounded-xl overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-200/80 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                              Annotated Posting Text
+                            </h2>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {result.flags.length > 0
+                                ? 'Click or hover any highlighted phrase to read why it was flagged below.'
+                                : 'No red flags triggered. Verified trust signals are highlighted below.'}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2.5 font-mono-tech text-[10.5px] font-semibold">
+                            <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700">SCAM</span>
+                            <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800">WARN</span>
+                            {result.flags.length === 0 && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-700">TRUST</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="p-5 space-y-4">
+                          {/* Annotated Text Container */}
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-4 max-h-[340px] overflow-y-auto">
+                            <AnnotatedPostingText
+                              rawText={result.rawText}
+                              spans={activeInlineSpans}
+                              activeSpanKey={activeSpanKey}
+                              onHoverSpan={(span, key) =>
+                                setHoveredPhrase(span ? { span, key } : null)
+                              }
+                              onPinSpan={(span, key) =>
+                                setPinnedPhrase((prev) =>
+                                  prev && prev.key === key ? null : { span, key }
+                                )
+                              }
+                            />
+                          </div>
+
+                          {/* Short Plain-English Explanation Card DIRECTLY BELOW the Text */}
+                          {inspectedPhrase ? (
+                            (() => {
+                              const { span } = inspectedPhrase;
+                              const isCritical = span.severity === 'critical';
+                              const isPositive = span.severity === 'positive';
+                              const tone = isPositive ? 'emerald' : isCritical ? 'crimson' : 'amber';
+                              const tok = getStatusTokens(tone);
+                              const ruleTag = formatRuleTag(span.ruleId || span.id);
+                              const isPinned =
+                                pinnedPhrase && pinnedPhrase.key === inspectedPhrase.key && !hoveredPhrase;
+
+                              return (
+                                <div
+                                  className={`rounded-lg border border-l-4 p-4 ${tok.panelBg} ${tok.borderLeft}`}
+                                  role="status"
+                                  aria-live="polite"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className={`font-mono-tech text-[10.5px] font-bold px-2 py-0.5 rounded ${tok.solidBadge}`}>
+                                        {ruleTag}
+                                      </span>
+                                      <span className="text-xs font-bold text-slate-900">
+                                        {span.title}
+                                      </span>
+                                    </div>
+                                    {isPinned && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setPinnedPhrase(null)}
+                                        className="font-mono-tech text-[11px] font-medium text-slate-600 hover:text-slate-900 underline"
+                                      >
+                                        Clear selection
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <div className="mb-2">
+                                    <span className="font-mono-tech text-xs px-2.5 py-1 rounded bg-white border border-slate-200 text-slate-900 inline-block break-words">
+                                      "{span.phrase}"
+                                    </span>
+                                  </div>
+
+                                  <p className="text-xs text-slate-700 leading-relaxed">
+                                    {span.explanation}
+                                  </p>
+                                </div>
+                              );
+                            })()
+                          ) : (
+                            <div className="rounded-lg border border-dashed border-blue-200 bg-blue-50/40 px-4 py-3 text-xs text-blue-700 font-medium">
+                              Hover or click any highlighted phrase above to view why it was flagged.
+                            </div>
+                          )}
+
+                          {/* Flagged Rules Directory OR Verified Trust Signals */}
+                          {result.flags.length > 0 ? (
+                            <div className="space-y-2.5 pt-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                  All Flagged Rules ({visibleFlags.length})
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {[
+                                    { id: 'all', label: `All (${result.flags.length})` },
+                                    { id: 'critical', label: `Critical (${result.stats.criticalCount})` },
+                                    { id: 'warning', label: `Warnings (${result.stats.warningCount})` }
+                                  ].map((tab) => (
+                                    <button
+                                      key={tab.id}
+                                      type="button"
+                                      onClick={() => setFlagFilter(tab.id)}
+                                      className={`px-2.5 py-1 rounded-md text-[11px] font-semibold border transition ${
+                                        flagFilter === tab.id
+                                          ? 'bg-blue-600 text-white border-blue-600'
+                                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      {tab.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+
+                              <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 max-h-[260px] overflow-y-auto bg-white">
+                                {visibleFlags.map((flag, idx) => {
+                                  const flagKey = `${flag.ruleId}::${flag.phrase.toLowerCase()}`;
+                                  const isSelected = activeSpanKey === flagKey;
+                                  const tok = getStatusTokens(flag.severity === 'critical' ? 'crimson' : 'amber');
+                                  return (
+                                    <div
+                                      key={flag.id || idx}
+                                      onMouseEnter={() => setHoveredPhrase({ span: flag, key: flagKey })}
+                                      onMouseLeave={() => setHoveredPhrase(null)}
+                                      onClick={() =>
+                                        setPinnedPhrase((prev) =>
+                                          prev && prev.key === flagKey ? null : { span: flag, key: flagKey }
+                                        )
+                                      }
+                                      className={`p-3 cursor-pointer transition ${
+                                        isSelected ? 'bg-blue-50/60' : 'hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                          <span className={`font-mono-tech text-[10px] font-bold px-2 py-0.5 rounded border ${tok.softBadge}`}>
+                                            {formatRuleTag(flag.ruleId)}
+                                          </span>
+                                          <span className="text-xs font-bold text-slate-900">
+                                            {flag.title}
+                                          </span>
+                                        </div>
+                                        <span className="font-mono-tech text-[11px] text-slate-700 bg-slate-100 px-2 py-0.5 rounded max-w-[240px] truncate">
+                                          {flag.phrase}
+                                        </span>
+                                      </div>
+                                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                                        {flag.explanation}
+                                      </p>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5 pt-1">
+                              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                                Verified Trust Signals ({result.positives.length})
+                              </div>
+                              <div className="divide-y divide-emerald-100 rounded-lg border border-emerald-200 bg-emerald-50/50">
+                                {result.positives.map((pos, idx) => (
+                                  <div key={pos.id || idx} className="p-3 flex items-start justify-between gap-3">
+                                    <div className="space-y-0.5">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="font-mono-tech text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                                          {formatRuleTag(pos.id)}
+                                        </span>
+                                        <span className="text-xs font-bold text-slate-900">{pos.label}</span>
+                                      </div>
+                                      <p className="text-xs text-slate-600">{pos.detail}</p>
+                                    </div>
+                                    {pos.phrase && (
+                                      <span className="font-mono-tech text-[11px] px-2 py-0.5 rounded bg-white border border-emerald-200 text-emerald-700 shrink-0 max-w-[200px] truncate">
+                                        {pos.phrase}
+                                      </span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* 4. Verification Checklist + Copy Audit Report */}
+                      <div className="ui-card rounded-xl overflow-hidden">
+                        <div className="px-5 py-3.5 border-b border-slate-200/80 bg-slate-50/80 flex items-center justify-between gap-2">
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                            Verification Checklist
+                          </h2>
+                          <span className="font-mono-tech text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                            {completedChecklistCount}/{result.checklist.length} checked
+                          </span>
+                        </div>
+
+                        <div className="divide-y divide-slate-100">
+                          {result.checklist.map((item) => {
+                            const checked = !!checkedItems[item.id];
+                            return (
+                              <label
+                                key={item.id}
+                                className={`flex items-start gap-3 px-5 py-3 cursor-pointer transition ${
+                                  checked ? 'bg-emerald-50/40' : 'hover:bg-slate-50/70'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleCheckItem(item.id)}
+                                  className="mt-0.5 h-4 w-4 rounded accent-blue-600 cursor-pointer shrink-0"
+                                />
+                                <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+                                  <span
+                                    className={`text-xs leading-relaxed ${
+                                      checked ? 'line-through text-slate-400' : 'text-slate-800'
+                                    }`}
+                                  >
+                                    {item.text}
+                                  </span>
+                                  <span
+                                    className={`font-mono-tech text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full border self-start shrink-0 ${
+                                      item.priority === 'high'
+                                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                        : item.priority === 'medium'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-blue-50 text-blue-700 border-blue-200'
+                                    }`}
+                                  >
+                                    {item.priority === 'high'
+                                      ? 'HIGH'
+                                      : item.priority === 'medium'
+                                      ? 'MEDIUM'
+                                      : 'STANDARD'}
+                                  </span>
+                                </div>
+                              </label>
+                            );
+                          })}
+                        </div>
+
+                        <div className="px-5 py-3.5 border-t border-slate-200/80 bg-slate-50/80 flex flex-wrap items-center justify-between gap-3">
+                          <span className="font-mono-tech text-[11px] text-slate-500">
+                            {result.engineMode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleCopyReport}
+                            className={`px-4 py-2 rounded-lg text-xs font-semibold transition ${
+                              copied
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-blue-600 hover:bg-blue-700 text-white'
+                            }`}
+                          >
+                            {copied ? 'Copied!' : 'Copy Audit Report'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              </div>
+            </main>
+
+            {/* Footer */}
+            <footer className="border-t border-slate-200 bg-white py-4">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+                <span>
+                  <strong className="text-slate-900 font-bold">GhostCheck</strong> — Job &amp; Recruiter Risk
+                  Verification Tool
+                </span>
+                <span className="font-mono-tech text-[11px] text-blue-600 font-medium">
+                  100% client-side · zero backend
+                </span>
+              </div>
+            </footer>
+
+            {/* Modals */}
+            <HowItWorksModal open={showHowItWorks} onClose={() => setShowHowItWorks(false)} />
+            <SettingsModal
+              open={showSettings}
+              onClose={() => setShowSettings(false)}
+              settings={geminiSettings}
+              onSave={handleSaveGeminiSettings}
+            />
+          </div>
+        );
+      }
+
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App />);
+    </script>
+  </body>
+</html>
